@@ -18,6 +18,9 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "axp313a.h"
+#ifdef CONFIG_FB_DIAG_MODE
+#include "mbedtls/base64.h"
+#endif
 
 static const char *TAG = "fb_webcam";
 
@@ -72,6 +75,8 @@ static frame_t s_frame;
 static bool s_cam_ready;
 static int s_quality_base;
 static int s_quality;
+static int s_xclk_hz = CONFIG_FB_XCLK_FREQ;
+static bool s_aec2 = true;
 static framesize_t s_cam_size;
 
 static esp_err_t board_power_init(void)
@@ -99,7 +104,7 @@ static void tune_sensor(void)
     s->set_whitebal(s, 1);
     s->set_awb_gain(s, 1);
     s->set_exposure_ctrl(s, 1);
-    s->set_aec2(s, 1);       /* DSP-assisted auto exposure: better on faces under room light */
+    s->set_aec2(s, s_aec2 ? 1 : 0); /* DSP-assisted auto exposure */
     s->set_gain_ctrl(s, 1);
     s->set_gainceiling(s, GAINCEILING_8X);
     s->set_lenc(s, 1);       /* lens shading correction */
@@ -132,7 +137,7 @@ static esp_err_t camera_start(framesize_t size, int quality)
         .pin_vsync = PIN_VSYNC,
         .pin_href = PIN_HREF,
         .pin_pclk = PIN_PCLK,
-        .xclk_freq_hz = CONFIG_FB_XCLK_FREQ,
+        .xclk_freq_hz = s_xclk_hz,
         .ledc_timer = LEDC_TIMER_0,
         .ledc_channel = LEDC_CHANNEL_0,
         .pixel_format = PIXFORMAT_JPEG,
@@ -248,6 +253,46 @@ void app_main(void)
     }
 
 #ifdef CONFIG_FB_DIAG_MODE
+    /* Capture pass: one real frame per setting, sent as base64 so the host
+     * script (scripts/diag-capture.py) can save them as .jpg for comparison. */
+    static const struct { const char *name; int xclk; framesize_t size; int q; bool aec2; } shots[] = {
+        {"A_vga_xclk20_q12",       20000000, FRAMESIZE_VGA, 12, true},
+        {"B_vga_xclk10_q12",       10000000, FRAMESIZE_VGA, 12, true},
+        {"C_vga_xclk10_q8",        10000000, FRAMESIZE_VGA,  8, true},
+        {"D_vga_xclk10_q8_noaec2", 10000000, FRAMESIZE_VGA,  8, false},
+        {"E_hd_xclk20_q20",        20000000, FRAMESIZE_HD,  20, true},
+        {"F_hd_xclk10_q12",        10000000, FRAMESIZE_HD,  12, true},
+    };
+    static uint8_t b64[260 * 1024];
+    for (int i = 0; i < sizeof(shots) / sizeof(shots[0]); i++) {
+        s_xclk_hz = shots[i].xclk;
+        s_aec2 = shots[i].aec2;
+        s_cam_size = FRAMESIZE_INVALID; /* force re-init with the new clock */
+        if (camera_start(shots[i].size, shots[i].q) != ESP_OK) {
+            printf("SHOT %s FAILED\n", shots[i].name);
+            continue;
+        }
+        for (int w = 0; w < 25; w++) { /* let exposure and white balance settle */
+            camera_fb_t *fb = esp_camera_fb_get();
+            if (fb) esp_camera_fb_return(fb);
+        }
+        camera_fb_t *fb = esp_camera_fb_get();
+        if (!fb) { printf("SHOT %s NOFRAME\n", shots[i].name); continue; }
+        size_t olen = 0;
+        mbedtls_base64_encode(b64, sizeof(b64), &olen, fb->buf, fb->len);
+        printf("SHOT %s %u\n", shots[i].name, (unsigned)fb->len);
+        for (size_t off = 0; off < olen; off += 128) {
+            printf("%.*s\n", (int)((olen - off) < 128 ? (olen - off) : 128), (const char *)b64 + off);
+        }
+        printf("ENDSHOT\n");
+        fflush(stdout);
+        esp_camera_fb_return(fb);
+    }
+    printf("ALLDONE\n");
+    s_xclk_hz = CONFIG_FB_XCLK_FREQ;
+    s_aec2 = true;
+    s_cam_size = FRAMESIZE_INVALID;
+
     static const struct { framesize_t size; int q; const char *name; } modes[] = {
         {FRAMESIZE_HD, 20, "1280x720"}, {FRAMESIZE_VGA, 12, "640x480"}, {FRAMESIZE_QVGA, 12, "320x240"},
     };
