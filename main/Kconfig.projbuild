@@ -1,0 +1,32 @@
+menu "FireBeetle Webcam"
+
+    choice FB_SENSOR_POWER
+        prompt "Camera sensor power profile (AXP313A)"
+        default FB_SENSOR_POWER_OV2640
+        help
+            The FireBeetle 2 ESP32-S3 powers the camera from an AXP313A PMIC.
+            The OV2640 shipped with the board needs DVDD 1.2 V / AVDD 2.8 V.
+
+        config FB_SENSOR_POWER_OV2640
+            bool "OV2640 / OV3660 (1.2 V / 2.8 V)"
+        config FB_SENSOR_POWER_OV7725
+            bool "OV7725 (1.8 V / 3.3 V)"
+    endchoice
+
+    config FB_XCLK_FREQ
+        int "Camera XCLK frequency (Hz)"
+        range 8000000 24000000
+        default 20000000
+
+    config FB_VFLIP
+        bool "Flip image vertically"
+        default n
+
+    config FB_HMIRROR
+        bool "Mirror image horizontally"
+        default n
+        help
+            Leave off: Zoom/Meet/Teams mirror your self-view themselves,
+            and other participants should see the unmirrored image.
+
+endmenu
