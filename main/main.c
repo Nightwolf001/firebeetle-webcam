@@ -15,6 +15,8 @@
 #include "driver/i2c_master.h"
 #include "esp_camera.h"
 #include "usb_device_uvc.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "axp313a.h"
 
 static const char *TAG = "fb_webcam";
@@ -38,7 +40,9 @@ static const char *TAG = "fb_webcam";
 #define PIN_LED   21 /* on-board LED, lit while a meeting app is streaming */
 
 #define SCCB_I2C_PORT  1
-#define UVC_MAX_FRAME  (75 * 1024) /* USB full-speed budget; larger JPEGs are dropped */
+#define UVC_MAX_FRAME  (128 * 1024) /* hard ceiling; adaptive quality keeps frames well under */
+#define FRAME_TARGET   (60 * 1024)  /* aim for this so 720p fits USB full-speed at ~10 fps */
+#define QUALITY_MAX    40           /* OV2640 JPEG quality: higher number = smaller file */
 
 #ifdef CONFIG_FB_VFLIP
 #define FB_VFLIP 1
@@ -66,6 +70,8 @@ typedef struct {
 
 static frame_t s_frame;
 static bool s_cam_ready;
+static int s_quality_base;
+static int s_quality;
 static framesize_t s_cam_size;
 
 static esp_err_t board_power_init(void)
@@ -138,6 +144,7 @@ static esp_err_t camera_start(framesize_t size, int quality)
     };
     ESP_RETURN_ON_ERROR(esp_camera_init(&cfg), TAG, "camera init (is the ribbon cable seated?)");
     tune_sensor();
+    s_quality_base = s_quality = quality;
     s_cam_ready = true;
     s_cam_size = size;
     return ESP_OK;
@@ -153,7 +160,7 @@ static esp_err_t uvc_start_cb(uvc_format_t format, int width, int height, int ra
     framesize_t size;
     int quality; /* lower = better; tuned so frames fit the USB full-speed budget */
     if (width == 1280 && height == 720) {
-        size = FRAMESIZE_HD;   quality = 16;
+        size = FRAMESIZE_HD;   quality = 20;
     } else if (width == 800 && height == 600) {
         size = FRAMESIZE_SVGA; quality = 14;
     } else if (width == 640 && height == 480) {
@@ -161,7 +168,7 @@ static esp_err_t uvc_start_cb(uvc_format_t format, int width, int height, int ra
     } else if (width == 480 && height == 320) {
         size = FRAMESIZE_HVGA; quality = 10;
     } else if (width == 320 && height == 240) {
-        size = FRAMESIZE_QVGA; quality = 10;
+        size = FRAMESIZE_QVGA; quality = 12;
     } else {
         ESP_LOGE(TAG, "unsupported size %dx%d", width, height);
         return ESP_ERR_NOT_SUPPORTED;
@@ -186,7 +193,25 @@ static uvc_fb_t *uvc_fb_get_cb(void *ctx)
     if (!s_frame.cam) {
         return NULL;
     }
-    if (s_frame.cam->len > UVC_MAX_FRAME) {
+    /* Adapt JPEG compression so frames stay near FRAME_TARGET: bright or busy
+     * scenes produce much larger JPEGs, and an oversized frame would be dropped. */
+    size_t len = s_frame.cam->len;
+    int q = s_quality;
+    if (len > FRAME_TARGET && q < QUALITY_MAX) {
+        q += (len > FRAME_TARGET * 3 / 2) ? 4 : 1;
+    } else if (len < FRAME_TARGET / 2 && q > s_quality_base) {
+        q -= 1;
+    }
+    if (q > QUALITY_MAX) {
+        q = QUALITY_MAX;
+    }
+    if (q != s_quality) {
+        sensor_t *s = esp_camera_sensor_get();
+        s->set_quality(s, q);
+        s_quality = q;
+    }
+
+    if (len > UVC_MAX_FRAME) {
         ESP_LOGW(TAG, "dropping %u-byte frame (limit %u)", (unsigned)s_frame.cam->len, UVC_MAX_FRAME);
         esp_camera_fb_return(s_frame.cam);
         return NULL;
@@ -217,12 +242,42 @@ void app_main(void)
 
     /* Probe the sensor once at boot so wiring problems show up in the log
      * immediately rather than when a meeting starts. */
-    if (camera_start(FRAMESIZE_HD, 16) == ESP_OK) {
+    if (camera_start(FRAMESIZE_HD, 20) == ESP_OK) {
         sensor_t *s = esp_camera_sensor_get();
         ESP_LOGI(TAG, "sensor PID 0x%02x detected", s->id.PID);
     }
 
-    uint8_t *uvc_buf = malloc(UVC_MAX_FRAME);
+#ifdef CONFIG_FB_DIAG_MODE
+    static const struct { framesize_t size; int q; const char *name; } modes[] = {
+        {FRAMESIZE_HD, 20, "1280x720"}, {FRAMESIZE_VGA, 12, "640x480"}, {FRAMESIZE_QVGA, 12, "320x240"},
+    };
+    while (true) {
+        for (int m = 0; m < 3; m++) {
+            if (camera_start(modes[m].size, modes[m].q) != ESP_OK) {
+                ESP_LOGE(TAG, "DIAG %s: camera init failed", modes[m].name);
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                continue;
+            }
+            int64_t t0 = esp_timer_get_time();
+            int ok = 0, big = 0, fail = 0;
+            size_t max_len = 0;
+            for (int i = 0; i < 30; i++) {
+                uvc_fb_t *fb = uvc_fb_get_cb(NULL);
+                if (!fb) { fail++; continue; }
+                ok++;
+                if (fb->len > max_len) max_len = fb->len;
+                if (fb->len > FRAME_TARGET) big++;
+                uvc_fb_return_cb(fb, NULL);
+            }
+            float secs = (esp_timer_get_time() - t0) / 1e6f;
+            ESP_LOGI(TAG, "DIAG %s: %d ok, %d dropped, %d over target %u B, max %u B, quality %d, %.1f fps",
+                     modes[m].name, ok, fail, big, FRAME_TARGET, (unsigned)max_len, s_quality, ok / secs);
+        }
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+#endif
+
+    uint8_t *uvc_buf = heap_caps_malloc(UVC_MAX_FRAME, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     assert(uvc_buf);
     uvc_device_config_t uvc_cfg = {
         .uvc_buffer = uvc_buf,

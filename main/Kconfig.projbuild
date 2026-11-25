@@ -29,4 +29,11 @@ menu "FireBeetle Webcam"
             Leave off: Zoom/Meet/Teams mirror your self-view themselves,
             and other participants should see the unmirrored image.
 
+    config FB_DIAG_MODE
+        bool "Diagnostic mode (no webcam; log camera frames over USB serial)"
+        default n
+        help
+            Leaves the USB port as a serial console and prints a line per
+            captured frame. Use it to check camera power and wiring.
+
 endmenu
