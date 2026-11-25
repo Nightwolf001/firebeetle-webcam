@@ -8,12 +8,13 @@ The board shows up as a standard UVC camera called **"FireBeetle Webcam"**, so m
 
 | Resolution | FPS (target) | Notes |
 |---|---|---|
-| 1280×720 | 15 | Default and 16:9, so meeting apps usually pick it |
-| 640×480 | 20 | Sharper motion |
+| 1280×720 | 10 | Default and 16:9, so meeting apps usually pick it (the OV2640 maxes out around 12 fps here) |
+| 640×480 | 20 | Smoother motion: pick this in the app if 10 fps feels laggy |
 | 480×320 | 25 | |
 | 320×240 | 30 | |
 
 - The on-board LED (IO21) lights while an app is using the camera.
+- JPEG compression adapts automatically, so busy or bright scenes don't overflow the USB link and drop frames.
 - Frames are MJPEG. The ESP32-S3's USB is Full-Speed (12 Mbit/s), and that caps resolution and frame rate. Expect "decent laptop webcam from 2012" quality, not a Logitech Brio.
 
 ## Hardware
@@ -40,7 +41,7 @@ Then put the board into download mode: **hold BOOT, tap RST, release BOOT**. The
 ./scripts/flash.sh            # auto-detects /dev/cu.usbmodem*
 ```
 
-Tap **RST** afterwards. Check that the Mac sees the camera:
+The script restarts the board into the webcam firmware for you. Check that the Mac sees the camera:
 
 ```sh
 ./scripts/mac-check.sh
@@ -48,7 +49,9 @@ Tap **RST** afterwards. Check that the Mac sees the camera:
 
 In Zoom, Meet or Teams, choose **FireBeetle Webcam** as the camera.
 
-> After flashing, the USB port acts as a camera, not a serial port. To flash again, use BOOT + RST each time. Logs go to UART0 (TX=IO43, RX=IO44) at 115200 baud if you attach a USB-serial adapter.
+> After flashing, the USB port acts as a camera, not a serial port. To flash again, put the board in download mode each time: unplug it, hold BOOT, plug it in, then release BOOT.
+>
+> If the board sits in download mode after flashing (still `/dev/cu.usbmodem*`, no camera), run `esptool.py -p /dev/cu.usbmodem* --after watchdog_reset chip_id`. A plain RTS reset can leave the ESP32-S3 in download mode. Logs go to UART0 (TX=IO43, RX=IO44) at 115200 baud if you attach a USB-serial adapter.
 
 ## Tuning
 
@@ -72,9 +75,19 @@ To change the resolutions offered to the Mac, go to `menuconfig` → **USB Devic
 |---|---|
 | Nothing appears in `ioreg` / no `usbmodem` port | Try a different (data) cable or port, or skip the hub. Use BOOT+RST for flashing. |
 | "FireBeetle Webcam" listed but the image is black | Reseat the camera ribbon (contacts facing the board) and check the UART log for `camera init` errors. |
+| No frames / app shows black | Flash `./scripts/diag.sh`: it keeps USB as a serial port and logs frame counts, sizes and fps for each resolution. |
 | Choppy at 720p | Pick 640×480 in the meeting app's video settings. |
 | Frames dropped (`dropping ... frame` in log) | Raise the JPEG quality number for that size in `main/main.c` (a higher number means a smaller file). |
 
+## Diagnostics
+
+`./scripts/diag.sh` builds a variant that doesn't start the webcam. Instead, it captures 30 frames at each resolution and logs the results over USB serial, for example:
+
+```
+DIAG 1280x720: 30 ok, 0 dropped, 0 over target 61440 B, max 41358 B, quality 20, 12.0 fps
+DIAG 640x480:  30 ok, 0 dropped, 0 over target 61440 B, max 30960 B, quality 12, 24.2 fps
+```
+
 ## Credits
 
-Based on Espressif's [esp-iot-solution `usb_webcam`](https://github.com/espressif/esp-iot-solution/tree/master/examples/usb/device/usb_webcam) example (Apache-2.0). The AXP313A register sequence comes from DFRobot's driver.
+Based on Espressif's [esp-iot-solution `usb_webcam`](https://github.com/espressif/esp-iot-solution/tree/master/examples/usb/device/usb_webcam) example (Apache-2.0). `components/usb_device_uvc` is a vendored copy of Espressif's v1.3.1 component. The only change is that the video interface string uses `CONFIG_TUSB_PRODUCT`, so macOS lists the camera as "FireBeetle Webcam" instead of "UVC CAM1". The AXP313A register sequence comes from DFRobot's driver.

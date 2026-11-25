@@ -21,5 +21,6 @@ fi
 idf.py set-target esp32s3 >/dev/null 2>&1 || true
 idf.py build
 idf.py -p "$PORT" flash
+esptool.py -p "$PORT" --after watchdog_reset chip_id >/dev/null 2>&1 || true
 echo
-echo "Flashed. Tap RST to start the webcam, then run scripts/mac-check.sh"
+echo "Flashed and restarted. Run scripts/mac-check.sh"
