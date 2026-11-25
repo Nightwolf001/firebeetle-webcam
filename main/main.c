@@ -77,6 +77,7 @@ static int s_quality_base;
 static int s_quality;
 static int s_xclk_hz = CONFIG_FB_XCLK_FREQ;
 static bool s_aec2 = true;
+static gainceiling_t s_gainceil = GAINCEILING_8X; /* best in A/B test: L_hd_gain8x */
 static framesize_t s_cam_size;
 
 static esp_err_t board_power_init(void)
@@ -106,7 +107,7 @@ static void tune_sensor(void)
     s->set_exposure_ctrl(s, 1);
     s->set_aec2(s, s_aec2 ? 1 : 0); /* DSP-assisted auto exposure */
     s->set_gain_ctrl(s, 1);
-    s->set_gainceiling(s, GAINCEILING_8X);
+    s->set_gainceiling(s, s_gainceil); /* more gain = brighter in dim rooms, but noisier */
     s->set_lenc(s, 1);       /* lens shading correction */
     if (s->id.PID == OV3660_PID) {
         s->set_brightness(s, 1);
@@ -255,18 +256,19 @@ void app_main(void)
 #ifdef CONFIG_FB_DIAG_MODE
     /* Capture pass: one real frame per setting, sent as base64 so the host
      * script (scripts/diag-capture.py) can save them as .jpg for comparison. */
-    static const struct { const char *name; int xclk; framesize_t size; int q; bool aec2; } shots[] = {
-        {"A_vga_xclk20_q12",       20000000, FRAMESIZE_VGA, 12, true},
-        {"B_vga_xclk10_q12",       10000000, FRAMESIZE_VGA, 12, true},
-        {"C_vga_xclk10_q8",        10000000, FRAMESIZE_VGA,  8, true},
-        {"D_vga_xclk10_q8_noaec2", 10000000, FRAMESIZE_VGA,  8, false},
-        {"E_hd_xclk20_q20",        20000000, FRAMESIZE_HD,  20, true},
-        {"F_hd_xclk10_q12",        10000000, FRAMESIZE_HD,  12, true},
+    static const struct { const char *name; int xclk; framesize_t size; int q; bool aec2; gainceiling_t gc; } shots[] = {
+        {"G_vga_gain2x",        20000000, FRAMESIZE_VGA, 12, true,  GAINCEILING_2X},
+        {"H_vga_gain8x",        20000000, FRAMESIZE_VGA, 12, true,  GAINCEILING_8X},
+        {"I_vga_gain32x",       20000000, FRAMESIZE_VGA, 12, true,  GAINCEILING_32X},
+        {"J_vga_gain2x_noaec2", 20000000, FRAMESIZE_VGA, 12, false, GAINCEILING_2X},
+        {"K_hd_gain2x",         20000000, FRAMESIZE_HD,  16, true,  GAINCEILING_2X},
+        {"L_hd_gain8x",         20000000, FRAMESIZE_HD,  16, true,  GAINCEILING_8X},
     };
     static uint8_t b64[260 * 1024];
     for (int i = 0; i < sizeof(shots) / sizeof(shots[0]); i++) {
         s_xclk_hz = shots[i].xclk;
         s_aec2 = shots[i].aec2;
+        s_gainceil = shots[i].gc;
         s_cam_size = FRAMESIZE_INVALID; /* force re-init with the new clock */
         if (camera_start(shots[i].size, shots[i].q) != ESP_OK) {
             printf("SHOT %s FAILED\n", shots[i].name);
@@ -291,6 +293,7 @@ void app_main(void)
     printf("ALLDONE\n");
     s_xclk_hz = CONFIG_FB_XCLK_FREQ;
     s_aec2 = true;
+    s_gainceil = GAINCEILING_8X;
     s_cam_size = FRAMESIZE_INVALID;
 
     static const struct { framesize_t size; int q; const char *name; } modes[] = {
