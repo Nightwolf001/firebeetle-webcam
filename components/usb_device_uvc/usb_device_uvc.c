@@ -133,6 +133,7 @@ static void video_task(void *arg)
     uint32_t frame_len = 0;
     uint32_t already_start = 0;
     uint32_t tx_busy = 0;
+    uint32_t tx_start_ms = 0;
     uint8_t *uvc_buffer = s_uvc_device.user_config[0].uvc_buffer;
     uint32_t uvc_buffer_size = s_uvc_device.user_config[0].uvc_buffer_size;
     uvc_fb_t *pic = NULL;
@@ -166,6 +167,15 @@ static void video_task(void *arg)
         if (tx_busy) {
             uint32_t xfer_done = ulTaskNotifyTake(pdTRUE, 1);
             if (xfer_done == 0) {
+                /* FireBeetle fix: the host can close the stream (app killed, camera
+                 * switched) without the transfer ever completing. Waiting forever
+                 * here leaves the camera streaming nothing until a replug. */
+                if (get_time_millis() - tx_start_ms > 500) {
+                    ESP_LOGW(TAG, "transfer stuck, resetting endpoint");
+                    uvc_reset_streaming_ep(EPNUM_CAM1_VIDEO_IN);
+                    tx_busy = 0;
+                    start_ms = get_time_millis();
+                }
                 continue;
             }
             ++frame_num;
@@ -191,6 +201,7 @@ static void video_task(void *arg)
         memcpy(uvc_buffer, pic->buf, frame_len);
         s_uvc_device.user_config[0].fb_return_cb(pic, s_uvc_device.user_config[0].cb_ctx);
         tx_busy = 1;
+        tx_start_ms = get_time_millis();
         tud_video_n_frame_xfer(0, 0, (void *)uvc_buffer, frame_len);
         ESP_LOGD(TAG, "frame %" PRIu32 " transfer start, size %" PRIu32, frame_num, frame_len);
     }

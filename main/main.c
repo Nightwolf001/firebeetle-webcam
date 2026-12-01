@@ -79,6 +79,7 @@ static int s_xclk_hz = CONFIG_FB_XCLK_FREQ;
 static bool s_aec2 = true;
 static gainceiling_t s_gainceil = GAINCEILING_8X; /* best in A/B test: L_hd_gain8x */
 static framesize_t s_cam_size;
+static int s_fail_count;
 
 static esp_err_t board_power_init(void)
 {
@@ -197,8 +198,21 @@ static uvc_fb_t *uvc_fb_get_cb(void *ctx)
 {
     s_frame.cam = esp_camera_fb_get();
     if (!s_frame.cam) {
+        /* Camera stopped delivering frames (DMA stall, sensor glitch): after a
+         * burst of failures restart it so the stream recovers without a replug. */
+        if (++s_fail_count >= 10 && s_cam_ready) {
+            ESP_LOGW(TAG, "camera stalled, restarting it");
+            framesize_t size = s_cam_size;
+            int quality = s_quality_base;
+            esp_camera_return_all();
+            esp_camera_deinit();
+            s_cam_ready = false;
+            s_fail_count = 0;
+            camera_start(size, quality);
+        }
         return NULL;
     }
+    s_fail_count = 0;
     /* Adapt JPEG compression so frames stay near FRAME_TARGET: bright or busy
      * scenes produce much larger JPEGs, and an oversized frame would be dropped. */
     size_t len = s_frame.cam->len;
