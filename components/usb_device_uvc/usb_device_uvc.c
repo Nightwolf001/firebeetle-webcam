@@ -50,6 +50,10 @@ typedef struct {
 
 static uvc_device_t s_uvc_device;
 
+/* FireBeetle: progress markers so a supervisor can detect a stream that stalled. */
+volatile bool g_uvc_streaming;
+volatile uint32_t g_uvc_progress_ms;
+
 static void uvc_reset_streaming_ep(uint8_t ep_addr)
 {
     usbd_edpt_stall(0, ep_addr);
@@ -146,6 +150,7 @@ static void video_task(void *arg)
         }
 
         if (!tud_video_n_streaming(0, 0)) {
+            g_uvc_streaming = false;
             already_start = 0;
             frame_num = 0;
             tx_busy = 0;
@@ -156,6 +161,8 @@ static void video_task(void *arg)
         if (!already_start) {
             already_start = 1;
             start_ms = get_time_millis();
+            g_uvc_progress_ms = start_ms;
+            g_uvc_streaming = true;
         }
 
         uint32_t cur = get_time_millis();
@@ -180,6 +187,7 @@ static void video_task(void *arg)
             }
             ++frame_num;
             tx_busy = 0;
+            g_uvc_progress_ms = get_time_millis();
         }
 
         start_ms += s_uvc_device.interval_ms[0];

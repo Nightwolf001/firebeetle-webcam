@@ -18,6 +18,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "axp313a.h"
+#include "esp_system.h"
 #ifdef CONFIG_FB_DIAG_MODE
 #include "mbedtls/base64.h"
 #endif
@@ -252,6 +253,22 @@ static void uvc_fb_return_cb(uvc_fb_t *fb, void *ctx)
     esp_camera_fb_return(s_frame.cam);
 }
 
+/* If the host is streaming but no frame has completed for STALL_MS, something in
+ * the camera/USB path has wedged. A reboot re-enumerates the camera, which is
+ * what a replug does by hand. */
+#define STALL_MS 4000
+static void stall_watchdog_task(void *arg)
+{
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        if (g_uvc_streaming &&
+            (uint32_t)(esp_timer_get_time() / 1000) - g_uvc_progress_ms > STALL_MS) {
+            ESP_LOGE(TAG, "stream stalled for %d ms, rebooting", STALL_MS);
+            esp_restart();
+        }
+    }
+}
+
 void app_main(void)
 {
     gpio_reset_pin(PIN_LED);
@@ -352,6 +369,7 @@ void app_main(void)
     ESP_ERROR_CHECK(uvc_device_config(0, &uvc_cfg));
     ESP_ERROR_CHECK(uvc_device_init());
     ESP_LOGI(TAG, "USB webcam ready: \"%s\"", CONFIG_TUSB_PRODUCT);
+    xTaskCreate(stall_watchdog_task, "stall_wd", 2048, NULL, 5, NULL);
 
     while (true) {
         vTaskDelay(portMAX_DELAY);

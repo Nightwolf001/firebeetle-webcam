@@ -96,6 +96,10 @@ esp_err_t uvc_device_init(void);
  */
 esp_err_t uvc_device_deinit(void);
 
+/* Set by the UVC task: host is streaming, and the time (ms) the last frame finished sending. */
+extern volatile bool g_uvc_streaming;
+extern volatile uint32_t g_uvc_progress_ms;
+
 #ifdef __cplusplus
 }
 #endif
